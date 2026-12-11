@@ -3,7 +3,7 @@ import json
 import logging
 from typing import Annotated, Any, Literal
 
-from llama_cloud import AsyncLlamaCloud
+from llama_cloud import AsyncLlamaCloud, PollingError
 from llama_cloud.types.beta.extracted_data import ExtractedData, InvalidExtractionData
 from llama_cloud.types.configuration_response import ExtractV2Parameters
 from pydantic import BaseModel
@@ -327,10 +327,18 @@ class ProcessFileWorkflow(Workflow):
         filing_type = state.filing_type or "other"
         extract_config = extract_configs.for_filing_type(filing_type)
 
-        await llama_cloud_client.extract.wait_for_completion(
-            state.extract_job_id,
-            project_id=project_id,
-        )
+        # Wait for extraction job to complete. A failed or cancelled job raises
+        # here; the re-fetch below then records it as invalid extracted data.
+        try:
+            await llama_cloud_client.extract.wait_for_completion(
+                state.extract_job_id,
+                project_id=project_id,
+            )
+        except PollingError as e:
+            logger.warning(
+                f"Extraction job {state.extract_job_id} did not complete: {e}"
+            )
+        # Re-fetch with extract_metadata expansion for field-level metadata
         job = await llama_cloud_client.extract.get(
             state.extract_job_id,
             expand=["extract_metadata"],

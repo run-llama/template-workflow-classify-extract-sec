@@ -1,6 +1,8 @@
 from importlib.metadata import version
 
 import pytest
+from llama_cloud import PollingError
+from llama_cloud.resources.extract import AsyncExtractResource
 from extraction_review.config import EXTRACTED_DATA_COLLECTION
 from extraction_review.metadata_workflow import DISCRIMINATOR_FIELD, MetadataResponse
 from extraction_review.metadata_workflow import workflow as metadata_workflow
@@ -65,6 +67,30 @@ async def test_classify_v2_assigns_filing_type(
     message = classified_statuses[-1].message
     matched = next((t for t in FILING_TYPES if f"Classified as {t} " in message), None)
     assert matched is not None, f"unexpected classification status: {message}"
+
+
+@pytest.mark.asyncio
+async def test_failed_extract_job_is_saved_as_an_error_row(
+    monkeypatch: pytest.MonkeyPatch,
+    fake: FakeLlamaCloudServer,
+) -> None:
+    """The async wait raises PollingError for a failed job (llama-cloud 2.22+)."""
+    monkeypatch.setenv("LLAMA_CLOUD_API_KEY", "fake-api-key")
+
+    async def failed_wait(*args: object, **kwargs: object) -> None:
+        raise PollingError("Job failed with status: FAILED")
+
+    monkeypatch.setattr(AsyncExtractResource, "wait_for_completion", failed_wait)
+    fake.extract.stub_run(None, error="upstream model exploded")
+    fake.agent_data.stored = []
+    file_id = fake.files.preload(path="tests/files/test.pdf")
+
+    await process_file_workflow.run(start_event=FileEvent(file_id=file_id))
+
+    rows = [
+        r for r in fake.agent_data.stored if r.collection == EXTRACTED_DATA_COLLECTION
+    ]
+    assert [r.data["status"] for r in rows] == ["error"]
 
 
 @pytest.mark.asyncio
